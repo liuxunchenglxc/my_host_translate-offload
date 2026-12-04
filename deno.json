@@ -1,0 +1,15 @@
+{
+  "tasks": {
+    "build": "deno run -A build.ts",
+    "serve": "deno run -A main.ts",
+    "serve:env": "deno run --env-file=.env -A main.ts",
+    "start": "deno task build && deno task serve:env",
+    "start:container": "deno task build && deno task serve",
+    "check": "deno check main.ts build.ts"
+  },
+  "fmt": {
+    "lineWidth": 110,
+    "semiColons": true,
+    "singleQuote": false
+  }
+}

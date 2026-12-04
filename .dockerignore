@@ -1,0 +1,6 @@
+.env
+.env.*
+!.env.example
+.git
+.DS_Store
+**/__pycache__
