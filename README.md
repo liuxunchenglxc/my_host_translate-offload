@@ -1,6 +1,6 @@
 # OffloadTranslate · Deno control plane
 
-Standalone Deno control-plane application for document translation and PDF-to-Markdown conversion. It serves the browser UI, stores task/source metadata through PersonalStorage, dispatches GitHub Actions workflows, merges attempt-scoped worker state, and recovers stale jobs. Model inference and PDF conversion run in GitHub Actions, not in this server.
+Standalone Deno control-plane application for document translation and PDF-to-Markdown conversion. It serves the browser UI, stores task/source metadata through PersonalStorage, dispatches GitHub Actions workflows, uses PersonalStorage ETag compare-and-swap for shared task state, and recovers stale jobs. Model inference and PDF conversion run in GitHub Actions, not in this server.
 
 ## Features
 
@@ -8,13 +8,13 @@ Standalone Deno control-plane application for document translation and PDF-to-Ma
 - PDF2MD: a separate workflow using the established `pymupdf4llm.to_markdown(path, footer=False, header=False, embed_images=False)` call. PyMuPDF4LLM retains its default automatic OCR behavior.
 - PDF2MD Markdown preview and download.
 - Continue translation directly from a completed PDF2MD result. The server reuses the Markdown bytes already in PersonalStorage; the browser does not download and re-upload the file.
-- Shared recent-task list with complete task-data deletion, attempt fencing, six-hour stale-task recovery and 40 KiB Base64 storage chunks.
+- Shared recent-task list with complete task-data deletion, attempt fencing, six-hour stale-task recovery and single-object Base64 file storage.
 - Native Deno frontend bundle with `deno bundle --platform=browser --minify`. No Node/Vite build chain is used.
 
 ## Requirements
 
 - Deno 2.9.8 (the supplied Dockerfile uses `denoland/deno:2.9.8`).
-- A reachable PersonalStorage service implementing `GET/POST/DELETE /store/{filename}?token=...`. DELETE must remove the named object and return 404 when it does not exist.
+- A reachable PersonalStorage service implementing `GET/POST/DELETE /store/{filename}?token=...`, ETag response headers on GET, and atomic `If-Match` conditional POST writes. DELETE must remove the named object and return 404 when it does not exist.
 - A GitHub fine-grained PAT with Actions read/write access to the worker repository.
 - The worker repository must contain `pdf2md.yml` before the PDF2MD feature is used. Merge [PR #2](https://github.com/liuxunchenglxc/my_translate_offload/pull/2) or point `GITHUB_REF` at the branch containing that workflow.
 
@@ -66,7 +66,7 @@ The Docker build runs the existing Deno build task. Runtime credentials are inje
 
 ### Translation
 
-1. The browser uploads a document and the Deno server stores the source in 40 KiB Base64 chunks.
+1. The browser uploads a document and the Deno server stores it in one Base64-backed `<key>.source.json` object.
 2. Deno writes the server-owned task record and dispatches `glossary.yml`.
 3. The worker extracts a glossary; the user reviews and confirms it.
 4. Deno increments `attempt` and dispatches `translate.yml`.
@@ -75,23 +75,30 @@ The Docker build runs the existing Deno build task. Runtime credentials are inje
 ### PDF2MD
 
 1. The browser uploads a PDF using the dedicated PDF2MD view.
-2. Deno stores the source using the same chunk format, creates a task with `taskType: pdf2md` and `phase: conversion`, and dispatches `pdf2md.yml`.
+2. Deno stores the source in one Base64-backed JSON object, creates a task with `taskType: pdf2md` and `phase: conversion`, and dispatches `pdf2md.yml`.
 3. `worker/pdf2md_worker.py` invokes the original PyMuPDF4LLM conversion call without a custom OCR callback or OCR override.
-4. The worker saves `<source-stem>.md` in the attempt-scoped result namespace.
+4. The worker saves `<source-stem>.md` as one Base64-backed attempt-scoped result JSON object.
 5. The user can preview or download the Markdown, or continue to translation.
 
 When continuing to translation, Deno reads the completed Markdown result directly from PersonalStorage and submits those bytes as a normal `.md` translation task. The original PDF translation path in `worker/document.py` is unchanged.
 
 ## Storage and fencing
 
-Deno owns `<key>.task.json`. A worker writes `<key>.attempt.<n>.state.json`; the API merges only the sidecar for the current attempt. This avoids relying on a non-atomic GET/POST pair for attempt fencing. Source/result data is stored in 40 KiB Base64 chunks to keep individual PersonalStorage JSON requests small. The same storage and fencing conventions apply to PDF2MD and translation tasks.
+Deno and the Actions workers update the same `<key>.task.json`. PersonalStorage returns a strong SHA-256 ETag on GET and checks `If-Match` while holding a per-filename lock before replacing the file. A stale read receives HTTP 412, so a delayed worker cannot overwrite a newer attempt. The task JSON therefore contains status, phase, progress, heartbeat, error and attempt fields directly; no attempt-state sidecar or server-side JSON merge is needed.
+
+New tasks use a compact object layout: `<key>.source.json` stores source metadata and Base64 content; `<key>.glossary.json` stores the approved glossary; `<key>.translation.<attempt>.json` stores all translated segments and completion indexes for that attempt; `<key>.result.<attempt>.json` stores result metadata and Base64 content. Translation retries seed a new attempt checkpoint from the previous attempt, retaining resumability without one file per segment. Legacy chunked tasks and sidecars remain readable during migration.
 
 The server-side watchdog runs every five minutes and re-dispatches active tasks after six hours without a heartbeat. Old workers exit when their attempt no longer matches the server-owned task record.
 
-Task history entries can be deleted individually. Deletion removes the task index entry, task record, attempt sidecars, source chunks, glossary, and result chunks from PersonalStorage. Running tasks cannot be deleted; finish or fail the task first. The browser confirms the destructive action before requesting deletion.
+Task history entries can be deleted individually. Deletion removes the task index entry, task record, old attempt sidecars, source/result objects, translation checkpoints, glossary and legacy chunk files from PersonalStorage. Running tasks cannot be deleted; finish or fail the task first. The browser confirms the destructive action before requesting deletion.
 
 ## Notes
 
 - A browser client may have one active task at a time, regardless of task type.
 - Direct PDF translation remains the existing PyPDF text-extraction path. Use PDF2MD for the PyMuPDF4LLM automatic OCR and Markdown conversion pipeline.
 - `public/app.bundle.js` and `public/app.bundle.css` are generated files and are intentionally excluded from source control. Build them with `deno task build`.
+
+
+## Object size limits
+
+The default source upload limit remains 20 MiB. Generated result objects are limited to 40 MiB before Base64 encoding. PersonalStorage accepts request bodies up to 128 MiB, which leaves room for the Base64 representation and JSON envelope. Existing tasks created with the older chunked layout remain readable; new tasks use the single-object layout.
