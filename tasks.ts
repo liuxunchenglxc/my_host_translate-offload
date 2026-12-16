@@ -133,8 +133,8 @@ export class TaskManager {
   }
 
   /**
-   * The task JSON is server-owned control state. Workers write attempt-scoped
-   * sidecars so a delayed/obsolete runner can never overwrite a newer attempt.
+   * Read the shared task record. Legacy tasks may still have attempt-scoped
+   * worker sidecars; new tasks keep all status fields inline.
    */
   private async readCurrentTask(key: string, missingOk = false): Promise<Task | null> {
     const base = await this.store.getJSON<Task>(this.taskFilename(key), missingOk);
@@ -576,7 +576,7 @@ export class TaskManager {
     return { bytes: output, filename: meta.filename, mime: meta.mime };
   }
 
-  async monitorStaleTasks(): Promise<void>  async monitorStaleTasks(): Promise<void> {
+  async monitorStaleTasks(): Promise<void> {
     if (!this.initialized) return;
     const candidates = this.records.slice(-200);
     for (const record of candidates) {
