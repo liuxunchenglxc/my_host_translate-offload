@@ -507,6 +507,7 @@ export class TaskManager {
         const attempts = Number.isInteger(task.attempt) ? Math.max(1, Math.min(task.attempt, 1000)) : 1;
         for (let attempt = 1; attempt <= attempts; attempt++) {
           filenames.add(this.attemptStateFilename(record.key, attempt));
+          filenames.add(`${record.key}.glossary.${attempt}.json`);
           filenames.add(`${record.key}.translation.${attempt}.json`);
           filenames.add(`${record.key}.result.${attempt}.json`);
         }
