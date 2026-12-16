@@ -403,6 +403,13 @@ export class TaskManager {
         `${record.key}.glossary.json`,
       ]);
 
+      const sourceMeta = await this.store.getJSON<SourceMeta>(`${record.key}.source.meta.json`, true);
+      if (sourceMeta && Number.isInteger(sourceMeta.chunkCount) && sourceMeta.chunkCount >= 0 && sourceMeta.chunkCount <= 100_000) {
+        for (let index = 0; index < sourceMeta.chunkCount; index++) {
+          filenames.add(`${record.key}.source.${index.toString().padStart(6, "0")}.b64`);
+        }
+      }
+
       if (task) {
         const attempts = Number.isInteger(task.attempt) ? Math.max(1, Math.min(task.attempt, 1000)) : 1;
         for (let attempt = 1; attempt <= attempts; attempt++) {
