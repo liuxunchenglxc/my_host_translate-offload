@@ -187,6 +187,10 @@ const monitor = setInterval(() => {
   tasks.monitorStaleTasks().catch((error) => console.error("Task watchdog failed:", error));
 }, 5 * 60 * 1000);
 
+export function dispose(): void {
+  clearInterval(monitor);
+}
+
 if (import.meta.main) {
   const server = Deno.serve({
     hostname: config.hostname,
