@@ -760,9 +760,10 @@ function renderHistory() {
       remove.type = "button";
       remove.className = "history-delete";
       remove.textContent = "×";
-      remove.title = isBusy(task) ? "运行中的任务不可删除" : "删除任务及其全部数据";
+      const taskRunning = ["queued", "running"].includes(task.status);
+      remove.title = taskRunning ? "运行中的任务不可删除" : "删除任务及其全部数据";
       remove.setAttribute("aria-label", `删除任务：${task.originalName}`);
-      remove.disabled = isBusy(task);
+      remove.disabled = taskRunning;
       remove.addEventListener("click", () => deleteHistoryTask(task, remove));
       row.append(button, remove);
       container.append(row);

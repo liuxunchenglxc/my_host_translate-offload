@@ -409,24 +409,24 @@ export class TaskManager {
           filenames.add(this.attemptStateFilename(record.key, attempt));
         }
 
-        const sourceMeta = await this.store.getJSON<SourceMeta>(`${record.key}.source.meta.json`, true);
-        if (sourceMeta && Number.isInteger(sourceMeta.chunkCount) && sourceMeta.chunkCount >= 0) {
-          for (let index = 0; index < sourceMeta.chunkCount; index++) {
-            filenames.add(`${record.key}.source.${index.toString().padStart(6, "0")}.b64`);
-          }
-        }
-
         if (typeof task.glossaryStorageKey === "string") filenames.add(task.glossaryStorageKey);
 
-        const resultKey = typeof task.resultStorageKey === "string" &&
-            task.resultStorageKey.startsWith(`${record.key}.result.`)
-          ? task.resultStorageKey
-          : `${record.key}.result`;
-        const resultMeta = await this.store.getJSON<{ chunkCount: number }>(`${resultKey}.meta.json`, true);
-        if (resultMeta && Number.isInteger(resultMeta.chunkCount) && resultMeta.chunkCount >= 0) {
-          filenames.add(`${resultKey}.meta.json`);
-          for (let index = 0; index < resultMeta.chunkCount; index++) {
-            filenames.add(`${resultKey}.${index.toString().padStart(6, "0")}.b64`);
+        const resultKeys = new Set<string>([`${record.key}.result`]);
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          resultKeys.add(`${record.key}.result.${attempt}`);
+        }
+        if (typeof task.resultStorageKey === "string" &&
+            task.resultStorageKey.startsWith(`${record.key}.result.`)) {
+          resultKeys.add(task.resultStorageKey);
+        }
+        for (const resultKey of resultKeys) {
+          const metaFilename = `${resultKey}.meta.json`;
+          filenames.add(metaFilename);
+          const resultMeta = await this.store.getJSON<{ chunkCount: number }>(metaFilename, true);
+          if (resultMeta && Number.isInteger(resultMeta.chunkCount) && resultMeta.chunkCount >= 0 && resultMeta.chunkCount <= 100_000) {
+            for (let index = 0; index < resultMeta.chunkCount; index++) {
+              filenames.add(`${resultKey}.${index.toString().padStart(6, "0")}.b64`);
+            }
           }
         }
       }
