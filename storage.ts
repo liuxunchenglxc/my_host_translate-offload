@@ -65,6 +65,29 @@ export class PersonalStore {
     throw new Error(`PersonalStorage POST ${filename} failed: ${String(lastError)}`);
   }
 
+  async deleteFile(filename: string): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const response = await fetch(this.url(filename), {
+          method: "DELETE",
+          headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (response.status === 404) return;
+        if (!response.ok) {
+          const detail = await response.text().catch(() => "");
+          throw new Error(`PersonalStorage DELETE ${filename}: HTTP ${response.status} ${detail}`);
+        }
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 12_000)));
+      }
+    }
+    throw new Error(`PersonalStorage DELETE ${filename} failed: ${String(lastError)}`);
+  }
+
   async getJSON<T>(filename: string, missingOk = false): Promise<T | null> {
     const raw = await this.getText(filename, missingOk);
     if (raw === null) return null;

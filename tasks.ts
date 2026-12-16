@@ -381,6 +381,71 @@ export class TaskManager {
     return await this.createTask(file, upload);
   }
 
+  async deleteTask(id: string, clientId: string): Promise<void> {
+    this.assertInitialized();
+    if (!/^[a-zA-Z0-9_-]{12,80}$/.test(clientId)) throw new Error("clientId 无效");
+
+    await this.mutex.run(async () => {
+      const record = this.records.find((item) => item.id === id);
+      if (!record) throw new Deno.errors.NotFound("Task does not exist");
+      if (record.clientId !== clientId) throw new Error("当前浏览器无权删除此任务");
+
+      const task = await this.readCurrentTask(record.key, true);
+      if (task && ACTIVE_STATUSES.has(task.status)) {
+        throw new Error("任务正在执行，暂不能删除");
+      }
+
+      // Collect all object names first. If metadata cannot be read, keep the
+      // index entry so the operation can be retried without losing references.
+      const filenames = new Set<string>([
+        this.taskFilename(record.key),
+        `${record.key}.source.meta.json`,
+        `${record.key}.glossary.json`,
+      ]);
+
+      const sourceMeta = await this.store.getJSON<SourceMeta>(`${record.key}.source.meta.json`, true);
+      if (sourceMeta && Number.isInteger(sourceMeta.chunkCount) && sourceMeta.chunkCount >= 0 && sourceMeta.chunkCount <= 100_000) {
+        for (let index = 0; index < sourceMeta.chunkCount; index++) {
+          filenames.add(`${record.key}.source.${index.toString().padStart(6, "0")}.b64`);
+        }
+      }
+
+      if (task) {
+        const attempts = Number.isInteger(task.attempt) ? Math.max(1, Math.min(task.attempt, 1000)) : 1;
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          filenames.add(this.attemptStateFilename(record.key, attempt));
+        }
+
+        if (typeof task.glossaryStorageKey === "string") filenames.add(task.glossaryStorageKey);
+
+        const resultKeys = new Set<string>([`${record.key}.result`]);
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          resultKeys.add(`${record.key}.result.${attempt}`);
+        }
+        if (typeof task.resultStorageKey === "string" &&
+            task.resultStorageKey.startsWith(`${record.key}.result.`)) {
+          resultKeys.add(task.resultStorageKey);
+        }
+        for (const resultKey of resultKeys) {
+          const metaFilename = `${resultKey}.meta.json`;
+          filenames.add(metaFilename);
+          const resultMeta = await this.store.getJSON<{ chunkCount: number }>(metaFilename, true);
+          if (resultMeta && Number.isInteger(resultMeta.chunkCount) && resultMeta.chunkCount >= 0 && resultMeta.chunkCount <= 100_000) {
+            for (let index = 0; index < resultMeta.chunkCount; index++) {
+              filenames.add(`${resultKey}.${index.toString().padStart(6, "0")}.b64`);
+            }
+          }
+        }
+      }
+
+      for (const filename of filenames) await this.store.deleteFile(filename);
+
+      const remainingRecords = this.records.filter((item) => item.id !== id);
+      await this.store.putJSON(INDEX_FILE, remainingRecords);
+      this.records = remainingRecords;
+    });
+  }
+
   async getResult(id: string): Promise<{ bytes: Uint8Array; filename: string; mime: string }> {
     const record = await this.locate(id);
     const task = await this.readCurrentTask(record.key);
