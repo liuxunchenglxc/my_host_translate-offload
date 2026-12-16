@@ -2,7 +2,7 @@ name: Deno checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, refactor/single-object-task-storage]
   pull_request:
   workflow_dispatch:
 
