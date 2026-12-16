@@ -8,13 +8,13 @@ Standalone Deno control-plane application for document translation and PDF-to-Ma
 - PDF2MD: a separate workflow using the established `pymupdf4llm.to_markdown(path, footer=False, header=False, embed_images=False)` call. PyMuPDF4LLM retains its default automatic OCR behavior.
 - PDF2MD Markdown preview and download.
 - Continue translation directly from a completed PDF2MD result. The server reuses the Markdown bytes already in PersonalStorage; the browser does not download and re-upload the file.
-- Shared recent-task list, attempt fencing, six-hour stale-task recovery and 40 KiB Base64 storage chunks.
+- Shared recent-task list with complete task-data deletion, attempt fencing, six-hour stale-task recovery and 40 KiB Base64 storage chunks.
 - Native Deno frontend bundle with `deno bundle --platform=browser --minify`. No Node/Vite build chain is used.
 
 ## Requirements
 
 - Deno 2.9.8 (the supplied Dockerfile uses `denoland/deno:2.9.8`).
-- A reachable PersonalStorage service implementing `GET/POST /store/{filename}?token=...`.
+- A reachable PersonalStorage service implementing `GET/POST/DELETE /store/{filename}?token=...`. DELETE must remove the named object and return 404 when it does not exist.
 - A GitHub fine-grained PAT with Actions read/write access to the worker repository.
 - The worker repository must contain `pdf2md.yml` before the PDF2MD feature is used. Merge [PR #2](https://github.com/liuxunchenglxc/my_translate_offload/pull/2) or point `GITHUB_REF` at the branch containing that workflow.
 
@@ -87,6 +87,8 @@ When continuing to translation, Deno reads the completed Markdown result directl
 Deno owns `<key>.task.json`. A worker writes `<key>.attempt.<n>.state.json`; the API merges only the sidecar for the current attempt. This avoids relying on a non-atomic GET/POST pair for attempt fencing. Source/result data is stored in 40 KiB Base64 chunks to keep individual PersonalStorage JSON requests small. The same storage and fencing conventions apply to PDF2MD and translation tasks.
 
 The server-side watchdog runs every five minutes and re-dispatches active tasks after six hours without a heartbeat. Old workers exit when their attempt no longer matches the server-owned task record.
+
+Task history entries can be deleted individually. Deletion removes the task index entry, task record, attempt sidecars, source chunks, glossary, and result chunks from PersonalStorage. Running tasks cannot be deleted; finish or fail the task first. The browser confirms the destructive action before requesting deletion.
 
 ## Notes
 

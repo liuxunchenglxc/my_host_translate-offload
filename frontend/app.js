@@ -694,6 +694,42 @@ function renderTask() {
   updateLockState();
 }
 
+async function deleteHistoryTask(task, button) {
+  if (!confirm(`确定删除任务“${task.originalName}”及其全部源文件、术语表和结果数据吗？此操作不可撤销。`)) return;
+  button.disabled = true;
+  try {
+    await api(`/api/tasks/${encodeURIComponent(task.taskId)}?clientId=${encodeURIComponent(clientId)}`, { method: "DELETE" });
+    const wasCurrent = currentTask?.taskId === task.taskId;
+    if (wasCurrent) {
+      stopPolling();
+      currentTask = null;
+      glossaryDraft = [];
+      glossaryDraftVersion = "";
+      if (localStorage.getItem("offloadTranslate.lastTaskId") === task.taskId) {
+        localStorage.removeItem("offloadTranslate.lastTaskId");
+      }
+    }
+    recentTasks = await api(`/api/tasks?clientId=${encodeURIComponent(clientId)}`).then((result) => result.tasks || []);
+    if (wasCurrent) {
+      const next = recentTasks.find((item) => isBusy(item)) || recentTasks[0];
+      if (next) {
+        currentTask = await api(`/api/tasks/${encodeURIComponent(next.taskId)}`);
+        activeView = currentTask.taskType === "pdf2md" ? "pdf2md" : "translate";
+        glossaryDraft = Array.isArray(currentTask.glossary) ? currentTask.glossary.map((item) => ({ ...item })) : [];
+        glossaryDraftVersion = `${currentTask.taskId}:${currentTask.attempt}:${currentTask.glossaryStorageKey || currentTask.status}`;
+        localStorage.setItem("offloadTranslate.lastTaskId", currentTask.taskId);
+      } else {
+        activeView = "translate";
+      }
+    }
+    renderAll();
+    if (isBusy(currentTask)) startPolling();
+  } catch (error) {
+    alert(`删除任务失败：${error.message}`);
+    button.disabled = false;
+  }
+}
+
 function renderHistory() {
   const containers = [document.querySelector("#history-list"), document.querySelector("#history-list-pdf")].filter(Boolean);
   for (const container of containers) {
@@ -703,6 +739,8 @@ function renderHistory() {
     }
     container.replaceChildren();
     recentTasks.slice(0, 8).forEach((task) => {
+      const row = document.createElement("div");
+      row.className = "history-row";
       const button = document.createElement("button");
       const isPdf = task.taskType === "pdf2md";
       button.className = `history-item ${currentTask?.taskId === task.taskId ? "selected" : ""}`;
@@ -718,7 +756,16 @@ function renderHistory() {
         renderAll();
         if (isBusy(currentTask)) startPolling(); else stopPolling();
       });
-      container.append(button);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "history-delete";
+      remove.textContent = "×";
+      remove.title = isBusy(task) ? "运行中的任务不可删除" : "删除任务及其全部数据";
+      remove.setAttribute("aria-label", `删除任务：${task.originalName}`);
+      remove.disabled = isBusy(task);
+      remove.addEventListener("click", () => deleteHistoryTask(task, remove));
+      row.append(button, remove);
+      container.append(row);
     });
   }
 }

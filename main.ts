@@ -32,7 +32,8 @@ function errorResponse(error: unknown): Response {
   const message = error instanceof Error ? error.message : String(error);
   const status = error instanceof Deno.errors.NotFound ? 404
     : /请选择|不能为空|支持的格式|PDF 转 Markdown|PDF2MD 只接受|未知任务类型|格式不正确|clientId 无效|超过大小限制|最多 200 项/.test(message) ? 400
-    : /尚未|不需要|超过 6 小时|当前任务|当前浏览器|正在接收|只有已完成/.test(message) ? 409
+    : /无权/.test(message) ? 403
+    : /尚未|不需要|超过 6 小时|当前任务|当前浏览器|正在接收|只有已完成|任务正在执行/.test(message) ? 409
     : 500;
   console.error(error);
   return json({ error: message }, status);
@@ -77,6 +78,11 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
   const taskId = match[1];
   const action = match[2] ?? "status";
 
+  if (!match[2] && request.method === "DELETE") {
+    const clientId = url.searchParams.get("clientId") ?? "";
+    await tasks.deleteTask(taskId, clientId);
+    return json({ ok: true, taskId });
+  }
   if (action === "status" && request.method === "GET") {
     return json(await tasks.getTask(taskId));
   }
@@ -131,7 +137,7 @@ const server = Deno.serve({
   const url = new URL(request.url);
   try {
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: { "Allow": "GET,POST,OPTIONS" } });
+      return new Response(null, { status: 204, headers: { "Allow": "GET,POST,DELETE,OPTIONS" } });
     }
     const requestPath = config.basePath
       ? (url.pathname === config.basePath ? "/" : url.pathname.startsWith(`${config.basePath}/`) ? url.pathname.slice(config.basePath.length) : "")
