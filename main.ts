@@ -113,7 +113,9 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
   if (action === "result" && request.method === "GET") {
     const result = await tasks.getResult(taskId);
     const safeAscii = result.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-    return new Response(result.bytes, {
+    const resultBody = new ArrayBuffer(result.bytes.byteLength);
+    new Uint8Array(resultBody).set(result.bytes);
+    return new Response(resultBody, {
       headers: {
         "Content-Type": result.mime,
         "Content-Length": String(result.bytes.length),

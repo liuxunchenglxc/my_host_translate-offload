@@ -1,7 +1,7 @@
 import {
+  base64ToBytes,
   bytesToBase64,
   PersonalStore,
-  STORAGE_CHUNK_BYTES,
 } from "./storage.ts";
 import { GitHubActions } from "./github.ts";
 
@@ -18,6 +18,7 @@ export interface TaskRecord {
 
 export interface Task {
   schemaVersion: number;
+  stateMode?: "inline" | "legacy";
   taskType?: "translation" | "pdf2md";
   taskId: string;
   originalName: string;
@@ -132,23 +133,48 @@ export class TaskManager {
   }
 
   /**
-   * The task JSON is server-owned control state. Workers write attempt-scoped
-   * sidecars so a delayed/obsolete runner can never overwrite a newer attempt.
+   * Read the shared task record. Legacy tasks may still have attempt-scoped
+   * worker sidecars; new tasks keep all status fields inline.
    */
   private async readCurrentTask(key: string, missingOk = false): Promise<Task | null> {
     const base = await this.store.getJSON<Task>(this.taskFilename(key), missingOk);
     if (!base) return null;
+    if (base.stateMode === "inline") return base;
+
+    // Backward compatibility for tasks written before state was inlined.
     const state = await this.store.getJSON<Partial<Task> & { attempt?: number }>(
       this.attemptStateFilename(key, base.attempt),
       true,
     );
     if (!state || state.attempt !== base.attempt) return base;
-    return { ...base, ...state };
+    return { ...base, ...state, stateMode: "legacy" };
   }
 
-  private async writeTask(key: string, task: Task): Promise<void> {
-    task.updatedAt = now();
-    await this.store.putJSON(this.taskFilename(key), task);
+  private async updateTask(key: string, update: (current: Task) => Task): Promise<Task> {
+    const filename = this.taskFilename(key);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const snapshot = await this.store.getJSONWithETag<Task>(filename);
+      if (!snapshot.value || !snapshot.etag) {
+        throw new Deno.errors.NotFound("Task JSON does not exist");
+      }
+
+      let current = snapshot.value;
+      if (current.stateMode !== "inline") {
+        const legacyState = await this.store.getJSON<Partial<Task> & { attempt?: number }>(
+          this.attemptStateFilename(key, current.attempt),
+          true,
+        );
+        if (legacyState && legacyState.attempt === current.attempt) {
+          current = { ...current, ...legacyState, stateMode: "legacy" };
+        }
+      }
+
+      const next = update(current);
+      next.stateMode = "inline";
+      next.updatedAt = now();
+      if (await this.store.putJSONIfMatch(filename, next, snapshot.etag)) return next;
+    }
+    throw new Error("任务状态频繁变化，无法完成条件更新，请重试");
   }
 
   private async locate(id: string): Promise<TaskRecord> {
@@ -227,7 +253,8 @@ export class TaskManager {
       const key = randomKey();
       const createdAt = now();
       const task: Task = {
-        schemaVersion: 1,
+        schemaVersion: 2,
+        stateMode: "inline",
         taskType: taskType as "translation" | "pdf2md",
         taskId: id,
         originalName,
@@ -245,21 +272,12 @@ export class TaskManager {
       };
 
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const chunkCount = Math.ceil(bytes.length / STORAGE_CHUNK_BYTES);
-      const meta: SourceMeta = {
+      await this.store.putJSON(`${key}.source.json`, {
         filename: originalName,
         contentType: file.type || "application/octet-stream",
         size: bytes.length,
-        chunkCount,
-        chunkSize: STORAGE_CHUNK_BYTES,
-      };
-
-      // Store source bytes as small Base64 files to stay below conservative JSON-body limits.
-      for (let index = 0; index < chunkCount; index++) {
-        const chunk = bytes.subarray(index * STORAGE_CHUNK_BYTES, (index + 1) * STORAGE_CHUNK_BYTES);
-        await this.store.putText(`${key}.source.${index.toString().padStart(6, "0")}.b64`, bytesToBase64(chunk));
-      }
-      await this.store.putJSON(`${key}.source.meta.json`, meta);
+        data: bytesToBase64(bytes),
+      });
       await this.store.putJSON(this.taskFilename(key), task);
 
       await this.mutex.run(async () => {
@@ -275,11 +293,14 @@ export class TaskManager {
           attempt: task.attempt,
         });
       } catch (error) {
-        task.status = "failed";
-        task.error = `GitHub Actions 触发失败：${String(error)}`.slice(0, 3000);
-        task.message = "任务已保存，但无法触发 GitHub Actions";
-        await this.writeTask(key, task);
-        throw new Error(task.error);
+        const detail = `GitHub Actions 触发失败：${String(error)}`.slice(0, 3000);
+        await this.updateTask(key, (current) => ({
+          ...current,
+          status: "failed",
+          error: detail,
+          message: "任务已保存，但无法触发 GitHub Actions",
+        }));
+        throw new Error(detail);
       }
       return task;
     } finally {
@@ -297,25 +318,56 @@ export class TaskManager {
       }
       const glossary = validateGlossary(value);
       await this.store.putJSON(`${record.key}.glossary.json`, glossary);
-      task.glossaryStorageKey = `${record.key}.glossary.json`;
-      task.phase = "translation";
-      task.status = "queued";
-      task.attempt += 1;
-      task.progress = { completed: 0, total: 0, percent: 0 };
-      task.error = null;
-      task.message = "术语表已确认，正在提交翻译任务";
-      task.heartbeatAt = now();
-      await this.writeTask(record.key, task);
+      const expectedAttempt = task.attempt;
+      const updated = await this.updateTask(record.key, (current) => {
+        if (
+          current.attempt === expectedAttempt + 1 &&
+          current.phase === "translation" &&
+          current.glossaryStorageKey === `${record.key}.glossary.json`
+        ) {
+          // The previous conditional POST may have succeeded even if its
+          // response was lost. Reuse the committed transition and dispatch it.
+          return current;
+        }
+        if (
+          current.attempt !== expectedAttempt ||
+          current.status !== "awaiting_confirmation" ||
+          current.phase !== "glossary"
+        ) {
+          throw new Error("任务状态已变化，请刷新后重新确认术语");
+        }
+        return {
+          ...current,
+          glossaryStorageKey: `${record.key}.glossary.json`,
+          phase: "translation",
+          status: "queued",
+          attempt: current.attempt + 1,
+          progress: { completed: 0, total: 0, percent: 0 },
+          error: null,
+          message: "术语表已确认，正在提交翻译任务",
+          heartbeatAt: now(),
+        };
+      });
       try {
-        await this.actions.dispatch({ workflow: "translate.yml", storageKey: record.key, attempt: task.attempt });
+        await this.actions.dispatch({
+          workflow: "translate.yml",
+          storageKey: record.key,
+          attempt: updated.attempt,
+        });
       } catch (error) {
-        task.status = "failed";
-        task.error = `GitHub Actions 触发失败：${String(error)}`.slice(0, 3000);
-        task.message = "术语表已保存，但无法触发翻译工作流";
-        await this.writeTask(record.key, task);
-        throw new Error(task.error);
+        const detail = `GitHub Actions 触发失败：${String(error)}`.slice(0, 3000);
+        await this.updateTask(record.key, (current) => {
+          if (current.attempt !== updated.attempt) return current;
+          return {
+            ...current,
+            status: "failed",
+            error: detail,
+            message: "术语表已保存，但无法触发翻译工作流",
+          };
+        });
+        throw new Error(detail);
       }
-      return { ...task };
+      return { ...updated };
     });
   }
 
@@ -324,34 +376,64 @@ export class TaskManager {
     return await this.mutex.run(async () => {
       const task = await this.readCurrentTask(record.key);
       if (!task) throw new Deno.errors.NotFound("Task not found");
-      if (task.status === "completed" || task.status === "awaiting_confirmation" || task.phase === "completed") {
-        throw new Error("当前任务不需要重新运行");
-      }
-      if (task.status !== "failed" && !force) {
-        const heartbeat = Date.parse(task.heartbeatAt || task.updatedAt);
-        if (!Number.isFinite(heartbeat) || Date.now() - heartbeat < RETRY_AFTER_MS) {
-          throw new Error("任务尚未超过 6 小时无进展阈值");
+      const expectedAttempt = task.attempt;
+      const updated = await this.updateTask(record.key, (current) => {
+        if (
+          current.attempt === expectedAttempt + 1 &&
+          current.phase === task.phase &&
+          (current.status === "queued" || current.status === "running")
+        ) {
+          // A conditional POST may have committed before its response was lost.
+          return current;
         }
-      }
-      task.attempt += 1;
-      task.status = "queued";
-      task.error = null;
-      task.message = "正在重新提交任务；旧 Worker 将因 attempt 版本不匹配而自动退出";
-      task.heartbeatAt = now();
-      await this.writeTask(record.key, task);
-      const workflow = task.taskType === "pdf2md" || task.phase === "conversion"
+        if (current.attempt !== expectedAttempt) {
+          throw new Error("任务已经被另一次恢复操作更新，请刷新状态");
+        }
+        if (
+          current.status === "completed" ||
+          current.status === "awaiting_confirmation" ||
+          current.phase === "completed"
+        ) {
+          throw new Error("当前任务不需要重新运行");
+        }
+        if (current.status !== "failed" && !force) {
+          const heartbeat = Date.parse(current.heartbeatAt || current.updatedAt);
+          if (!Number.isFinite(heartbeat) || Date.now() - heartbeat < RETRY_AFTER_MS) {
+            throw new Error("任务尚未超过 6 小时无进展阈值");
+          }
+        }
+        return {
+          ...current,
+          attempt: current.attempt + 1,
+          status: "queued",
+          error: null,
+          message: "正在重新提交任务；旧 Worker 将因 attempt 版本不匹配而自动退出",
+          heartbeatAt: now(),
+        };
+      });
+      const workflow = updated.taskType === "pdf2md" || updated.phase === "conversion"
         ? "pdf2md.yml"
-        : task.phase === "glossary" ? "glossary.yml" : "translate.yml";
+        : updated.phase === "glossary" ? "glossary.yml" : "translate.yml";
       try {
-        await this.actions.dispatch({ workflow, storageKey: record.key, attempt: task.attempt });
+        await this.actions.dispatch({
+          workflow,
+          storageKey: record.key,
+          attempt: updated.attempt,
+        });
       } catch (error) {
-        task.status = "failed";
-        task.error = `GitHub Actions 重新触发失败：${String(error)}`.slice(0, 3000);
-        task.message = "重新触发失败，请检查 GitHub PAT 和工作流权限";
-        await this.writeTask(record.key, task);
-        throw new Error(task.error);
+        const detail = `GitHub Actions 重新触发失败：${String(error)}`.slice(0, 3000);
+        await this.updateTask(record.key, (current) => {
+          if (current.attempt !== updated.attempt) return current;
+          return {
+            ...current,
+            status: "failed",
+            error: detail,
+            message: "重新触发失败，请检查 GitHub PAT 和工作流权限",
+          };
+        });
+        throw new Error(detail);
       }
-      return { ...task };
+      return { ...updated };
     });
   }
 
@@ -399,8 +481,10 @@ export class TaskManager {
       // index entry so the operation can be retried without losing references.
       const filenames = new Set<string>([
         this.taskFilename(record.key),
+        `${record.key}.source.json`,
         `${record.key}.source.meta.json`,
         `${record.key}.glossary.json`,
+        `${record.key}.progress.json`,
       ]);
 
       const sourceMeta = await this.store.getJSON<SourceMeta>(`${record.key}.source.meta.json`, true);
@@ -409,11 +493,23 @@ export class TaskManager {
           filenames.add(`${record.key}.source.${index.toString().padStart(6, "0")}.b64`);
         }
       }
+      const legacyProgress = await this.store.getJSON<{ completed?: number[] }>(
+        `${record.key}.progress.json`,
+        true,
+      );
+      for (const index of legacyProgress?.completed ?? []) {
+        if (Number.isInteger(index) && index >= 0 && index < 100_000) {
+          filenames.add(`${record.key}.segment.${index.toString().padStart(6, "0")}.txt`);
+        }
+      }
 
       if (task) {
         const attempts = Number.isInteger(task.attempt) ? Math.max(1, Math.min(task.attempt, 1000)) : 1;
         for (let attempt = 1; attempt <= attempts; attempt++) {
           filenames.add(this.attemptStateFilename(record.key, attempt));
+          filenames.add(`${record.key}.glossary.${attempt}.json`);
+          filenames.add(`${record.key}.translation.${attempt}.json`);
+          filenames.add(`${record.key}.result.${attempt}.json`);
         }
 
         if (typeof task.glossaryStorageKey === "string") filenames.add(task.glossaryStorageKey);
@@ -450,19 +546,41 @@ export class TaskManager {
     const record = await this.locate(id);
     const task = await this.readCurrentTask(record.key);
     if (!task || task.status !== "completed") throw new Error("任务结果尚未生成");
-    const resultKey = typeof task.resultStorageKey === "string" && task.resultStorageKey.startsWith(`${record.key}.result.`)
+
+    const storedKey = typeof task.resultStorageKey === "string" &&
+        task.resultStorageKey.startsWith(`${record.key}.result.`)
       ? task.resultStorageKey
-      : `${record.key}.result`;
-    const meta = await this.store.getJSON<{ filename: string; mime: string; size: number; chunkCount: number }>(`${resultKey}.meta.json`);
+      : "";
+    if (storedKey.endsWith(".json")) {
+      const stored = await this.store.getJSON<{
+        filename: string;
+        mime: string;
+        size: number;
+        data: string;
+      }>(storedKey, true);
+      if (!stored) throw new Error("结果文件不存在");
+      const bytes = base64ToBytes(stored.data);
+      if (bytes.length !== stored.size) {
+        throw new Error(`结果大小校验失败：${bytes.length} != ${stored.size}`);
+      }
+      return { bytes, filename: stored.filename, mime: stored.mime };
+    }
+
+    // Legacy result reader for existing chunked tasks.
+    const resultKey = storedKey || `${record.key}.result`;
+    const meta = await this.store.getJSON<{
+      filename: string;
+      mime: string;
+      size: number;
+      chunkCount: number;
+    }>(`${resultKey}.meta.json`);
     if (!meta) throw new Error("结果文件元数据不存在");
     const chunks: Uint8Array[] = [];
     let total = 0;
     for (let index = 0; index < meta.chunkCount; index++) {
       const encoded = await this.store.getText(`${resultKey}.${index.toString().padStart(6, "0")}.b64`);
       if (encoded === null) throw new Error(`结果文件分块 ${index} 不存在`);
-      const binary = atob(encoded);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const bytes = base64ToBytes(encoded);
       chunks.push(bytes);
       total += bytes.length;
     }

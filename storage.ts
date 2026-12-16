@@ -23,7 +23,7 @@ export class PersonalStore {
         const response = await fetch(this.url(filename), {
           method: "GET",
           headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (response.status === 404 && missingOk) return null;
         if (!response.ok) {
@@ -50,7 +50,7 @@ export class PersonalStore {
           method: "POST",
           headers: { "Content-Type": "application/json", "User-Agent": "OffloadTranslate-Server/1.0" },
           body: JSON.stringify({ content }),
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (!response.ok) {
           const detail = await response.text().catch(() => "");
@@ -72,7 +72,7 @@ export class PersonalStore {
         const response = await fetch(this.url(filename), {
           method: "DELETE",
           headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (response.status === 404) return;
         if (!response.ok) {
@@ -98,12 +98,85 @@ export class PersonalStore {
     }
   }
 
+  async getJSONWithETag<T>(
+    filename: string,
+    missingOk = false,
+  ): Promise<{ value: T | null; etag: string | null }> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const response = await fetch(this.url(filename), {
+          method: "GET",
+          headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
+          signal: AbortSignal.timeout(300_000),
+        });
+        if (response.status === 404 && missingOk) return { value: null, etag: null };
+        if (!response.ok) {
+          const detail = await response.text().catch(() => "");
+          throw new Error(`PersonalStorage GET ${filename}: HTTP ${response.status} ${detail}`);
+        }
+        const etag = response.headers.get("ETag");
+        if (!etag) throw new Error(`PersonalStorage GET ${filename}: missing ETag`);
+        try {
+          return { value: JSON.parse(await response.text()) as T, etag };
+        } catch (error) {
+          throw new Error(`Invalid JSON in PersonalStorage file ${filename}: ${String(error)}`);
+        }
+      } catch (error) {
+        lastError = error;
+        if (
+          error instanceof Error &&
+          /HTTP 4\d\d/.test(error.message) &&
+          !/HTTP 429/.test(error.message)
+        ) throw error;
+        if (attempt < 4) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 12_000)));
+        }
+      }
+    }
+    throw new Error(`PersonalStorage GET ${filename} failed: ${String(lastError)}`);
+  }
+
+  async putJSONIfMatch(filename: string, value: unknown, etag: string): Promise<boolean> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const response = await fetch(this.url(filename), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "If-Match": etag,
+            "User-Agent": "OffloadTranslate-Server/1.0",
+          },
+          body: JSON.stringify({ content: JSON.stringify(value) }),
+          signal: AbortSignal.timeout(300_000),
+        });
+        if (response.status === 412) return false;
+        if (!response.ok) {
+          const detail = await response.text().catch(() => "");
+          throw new Error(`PersonalStorage conditional POST ${filename}: HTTP ${response.status} ${detail}`);
+        }
+        return true;
+      } catch (error) {
+        lastError = error;
+        if (
+          error instanceof Error &&
+          /HTTP 4\d\d/.test(error.message) &&
+          !/HTTP 429/.test(error.message)
+        ) throw error;
+        if (attempt < 4) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 12_000)));
+        }
+      }
+    }
+    throw new Error(`PersonalStorage conditional POST ${filename} failed: ${String(lastError)}`);
+  }
+
+
   async putJSON(filename: string, value: unknown): Promise<void> {
     await this.putText(filename, JSON.stringify(value));
   }
 }
-
-export const STORAGE_CHUNK_BYTES = 40 * 1024;
 
 export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
