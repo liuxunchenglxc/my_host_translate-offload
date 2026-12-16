@@ -23,7 +23,7 @@ export class PersonalStore {
         const response = await fetch(this.url(filename), {
           method: "GET",
           headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (response.status === 404 && missingOk) return null;
         if (!response.ok) {
@@ -50,7 +50,7 @@ export class PersonalStore {
           method: "POST",
           headers: { "Content-Type": "application/json", "User-Agent": "OffloadTranslate-Server/1.0" },
           body: JSON.stringify({ content }),
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (!response.ok) {
           const detail = await response.text().catch(() => "");
@@ -72,7 +72,7 @@ export class PersonalStore {
         const response = await fetch(this.url(filename), {
           method: "DELETE",
           headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (response.status === 404) return;
         if (!response.ok) {
@@ -108,7 +108,7 @@ export class PersonalStore {
         const response = await fetch(this.url(filename), {
           method: "GET",
           headers: { "User-Agent": "OffloadTranslate-Server/1.0" },
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (response.status === 404 && missingOk) return { value: null, etag: null };
         if (!response.ok) {
@@ -149,7 +149,7 @@ export class PersonalStore {
             "User-Agent": "OffloadTranslate-Server/1.0",
           },
           body: JSON.stringify({ content: JSON.stringify(value) }),
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(300_000),
         });
         if (response.status === 412) return false;
         if (!response.ok) {
