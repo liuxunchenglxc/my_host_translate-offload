@@ -13,7 +13,7 @@ export const config = {
   basePath: env("APP_BASE_PATH", "").replace(/\/$/, ""),
   appToken: env("APP_API_TOKEN"),
   maxUploadBytes: integerEnv("MAX_UPLOAD_BYTES", 20 * 1024 * 1024),
-  storageUrl: env("PERSONALSTORE_URL", "https://hc.lxc.nya.je:24687/"),
+  storageUrl: env("PERSONALSTORE_URL", ""),
   storageToken: env("PERSONALSTORE_TOKEN"),
   githubOwner: env("GITHUB_OWNER"),
   githubRepo: env("GITHUB_REPO"),
