@@ -321,6 +321,15 @@ export class TaskManager {
       const expectedAttempt = task.attempt;
       const updated = await this.updateTask(record.key, (current) => {
         if (
+          current.attempt === expectedAttempt + 1 &&
+          current.phase === "translation" &&
+          current.glossaryStorageKey === `${record.key}.glossary.json`
+        ) {
+          // The previous conditional POST may have succeeded even if its
+          // response was lost. Reuse the committed transition and dispatch it.
+          return current;
+        }
+        if (
           current.attempt !== expectedAttempt ||
           current.status !== "awaiting_confirmation" ||
           current.phase !== "glossary"
@@ -369,6 +378,14 @@ export class TaskManager {
       if (!task) throw new Deno.errors.NotFound("Task not found");
       const expectedAttempt = task.attempt;
       const updated = await this.updateTask(record.key, (current) => {
+        if (
+          current.attempt === expectedAttempt + 1 &&
+          current.phase === task.phase &&
+          (current.status === "queued" || current.status === "running")
+        ) {
+          // A conditional POST may have committed before its response was lost.
+          return current;
+        }
         if (current.attempt !== expectedAttempt) {
           throw new Error("任务已经被另一次恢复操作更新，请刷新状态");
         }
