@@ -183,12 +183,17 @@ export async function handleRequest(request: Request): Promise<Response> {
 }
 
 // Server-side watchdog: recovery does not depend on a browser tab remaining open.
+let monitorTask: Promise<void> | null = null;
 const monitor = setInterval(() => {
-  tasks.monitorStaleTasks().catch((error) => console.error("Task watchdog failed:", error));
+  if (monitorTask) return;
+  monitorTask = tasks.monitorStaleTasks()
+    .catch((error) => console.error("Task watchdog failed:", error))
+    .finally(() => { monitorTask = null; });
 }, 5 * 60 * 1000);
 
-export function dispose(): void {
+export async function dispose(): Promise<void> {
   clearInterval(monitor);
+  await monitorTask;
 }
 
 if (import.meta.main) {
