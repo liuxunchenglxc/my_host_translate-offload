@@ -177,7 +177,7 @@ export class TaskManager {
     throw new Error("任务状态频繁变化，无法完成条件更新，请重试");
   }
 
-  private async locate(id: string): Promise<TaskRecord>  private async locate(id: string): Promise<TaskRecord> {
+  private async locate(id: string): Promise<TaskRecord> {
     this.assertInitialized();
     const record = this.records.find((item) => item.id === id);
     if (!record) throw new Deno.errors.NotFound("Task does not exist");
@@ -420,7 +420,7 @@ export class TaskManager {
     });
   }
 
-  async continueTranslation(id: string, form: Record<string, unknown>): Promise<Task>  async continueTranslation(id: string, form: Record<string, unknown>): Promise<Task> {
+  async continueTranslation(id: string, form: Record<string, unknown>): Promise<Task> {
     const record = await this.locate(id);
     const clientId = String(form.clientId ?? "").trim();
     if (!clientId || clientId !== record.clientId) {
