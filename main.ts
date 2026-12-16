@@ -128,14 +128,7 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
   return json({ error: "Method not allowed" }, 405);
 }
 
-const server = Deno.serve({
-  hostname: config.hostname,
-  port: config.port,
-  onListen({ hostname, port }) {
-    console.log(`OffloadTranslate listening on http://${hostname}:${port}`);
-    console.log(`GitHub repository: ${config.githubOwner}/${config.githubRepo}@${config.githubRef}`);
-  },
-}, async (request) => {
+export async function handleRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
   try {
     if (request.method === "OPTIONS") {
@@ -187,11 +180,21 @@ const server = Deno.serve({
   } catch (error) {
     return errorResponse(error);
   }
-});
+}
 
 // Server-side watchdog: recovery does not depend on a browser tab remaining open.
 const monitor = setInterval(() => {
   tasks.monitorStaleTasks().catch((error) => console.error("Task watchdog failed:", error));
 }, 5 * 60 * 1000);
 
-server.finished.then(() => clearInterval(monitor));
+if (import.meta.main) {
+  const server = Deno.serve({
+    hostname: config.hostname,
+    port: config.port,
+    onListen({ hostname, port }) {
+      console.log(`OffloadTranslate listening on http://${hostname}:${port}`);
+      console.log(`GitHub repository: ${config.githubOwner}/${config.githubRepo}@${config.githubRef}`);
+    },
+  }, handleRequest);
+  server.finished.then(() => clearInterval(monitor));
+}
