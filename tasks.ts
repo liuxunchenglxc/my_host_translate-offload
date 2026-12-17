@@ -115,7 +115,14 @@ export class TaskManager {
 
   async initialize(): Promise<void> {
     const previous = await this.store.getJSON<TaskRecord[]>(INDEX_FILE, true);
-    this.records = Array.isArray(previous) ? previous : [];
+    if (previous === null) {
+      this.records = [];
+      await this.store.putJSON(INDEX_FILE, this.records);
+    } else if (Array.isArray(previous)) {
+      this.records = previous;
+    } else {
+      throw new Error(`Invalid PersonalStorage task index ${INDEX_FILE}: expected a JSON array`);
+    }
     this.initialized = true;
     await this.monitorStaleTasks();
   }
